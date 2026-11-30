@@ -15,6 +15,11 @@ with a separate `1.x-brotli` version line — see entries below.
 
 * nginx `1.31` tags (`next`, `next-brotli`)
 
+## 3.5.2 - 2026-11-30
+
+* nginx `1.31.10` tags (`3.5.2`, `latest`, `3.5.2-brotli`, `latest-brotli`).
+* Rebuilt on the latest upstream base images, with OS package updates in the brotli image.
+
 ## 3.5.1 - 2026-11-24
 
 * nginx `1.31.10` tags (`3.5.1`, `latest`, `3.5.1-brotli`, `latest-brotli`), with 1 nginx security
