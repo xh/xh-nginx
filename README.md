@@ -79,7 +79,8 @@ it with attestations, and moves tags only after confirming the pushed image is t
   When both base images publish a newer nginx patch on the pinned line, it opens a PR to `develop` that bumps
   `NGINX_VERSION` and adds a `CHANGELOG.md` line. It opens a "Release due" issue when `latest` lacks updates that a
   release would ship today: a newer pinned nginx (e.g. after a bump PR is merged), or newer OS packages in the
-  upstream images. The issue lists each update and the steps to release. It updates itself while open and closes
+  upstream images. The issue lists each update and the steps to release, with a `CHANGELOG.md` section to add
+  ([`CLAUDE.md`](./CLAUDE.md) holds the CHANGELOG conventions). The issue updates itself while open and closes
   itself once a release ships the updates. Close it to skip them. It then stays closed until upstream ships more.
   That issue is the cue to cut a release. PRs and issues come from the org's XH Build Bot GitHub App. A manual run
   with "dry run" checked logs what would happen and confirms the bot can push, without changing anything. It opens an

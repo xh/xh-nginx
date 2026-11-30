@@ -8,11 +8,12 @@
 #     bump PR closes older open bump PRs, which it supersedes.
 #  2. An issue says when a release is due: our latest images lack updates that a release would
 #     ship today. That is a newer pinned nginx (e.g. a merged bump PR), or newer OS packages in the
-#     upstream images. It lists each change, and how to release. While it is open, it is kept up to
-#     date. It closes itself once our images are current. A person can close it to skip those
-#     updates. It then stays closed until upstream ships more. No new issue opens while a bump PR
-#     is open, as that PR is the cue to act. Packages are compared, not image layers, because
-#     upstream rebuilds often change layers with no package change.
+#     upstream images. It lists each change, and how to release, with a CHANGELOG section to add.
+#     That section holds only the facts a script can know. See CLAUDE.md. While it is open, it is
+#     kept up to date. It closes itself once our images are current. A person can close it to skip
+#     those updates. It then stays closed until upstream ships more. No new issue opens while a
+#     bump PR is open, as that PR is the cue to act. Packages are compared, not image layers,
+#     because upstream rebuilds often change layers with no package change.
 #  3. A newer major.minor line published by both images opens an issue. Moving lines is a judgment
 #     call, so it is never automated.
 #  4. No commit on develop for INACTIVITY_WARN_DAYS opens an issue. GitHub disables scheduled
@@ -20,7 +21,8 @@
 #     closed again once develop is active, so the next idle spell alerts afresh.
 #
 # Any failed call to Docker Hub, the registry or GitHub fails the run, so it never reads as
-# "nothing to do". Only a failed read of the nginx CHANGES does not. The bump PR then says so.
+# "nothing to do". Only a failed read of the nginx CHANGES does not. The bump PR or the release
+# due issue then says so.
 #
 # Env: GH_TOKEN (for gh - in CI, an XH Build Bot token so its PRs and issues show as that bot),
 # DRY_RUN=1 to print actions instead of taking them. For testing, with DRY_RUN=1:
@@ -251,10 +253,49 @@ issue_list() {
     tr -d '\r' <<<"$1" | awk -v s="$LIST_START" '$0 == s { on = 1; next } $0 == "-->" { on = 0 } on'
 }
 
-# Body of the release due issue. Arg: update list.
+# The next version after the newest release tag (vX.Y.Z on origin): the next minor if arg 1 is
+# "minor", else the next patch. Returns 1 on any error.
+next_version() {
+    local tags newest minor
+    tags=$(git ls-remote --tags --refs origin) || { err "Could not list release tags"; return 1; }
+    newest=$(sed -nE 's#.*refs/tags/v([0-9]+\.[0-9]+\.[0-9]+)$#\1#p' <<<"$tags" | sort -V | tail -1)
+    [ -n "$newest" ] || { err "No release tags found"; return 1; }
+    if [ "$1" = minor ]; then
+        minor=${newest%.*}
+        echo "${minor%.*}.$((${minor#*.} + 1)).0"
+    else
+        echo "${newest%.*}.$((${newest##*.} + 1))"
+    fi
+}
+
+# Wrap bullet lines at 100 columns, with a two space indent on continuation lines.
+wrap() {
+    awk '{
+        n = split($0, w, " "); line = ""
+        for (i = 1; i <= n; i++) {
+            if (line != "" && length(line) + 1 + length(w[i]) > 100) { print line; line = "  " w[i] }
+            else line = (line == "" ? w[i] : line " " w[i])
+        }
+        print line
+    }'
+}
+
+# Body of the release due issue. Arg: update list. Returns 1 on any error.
 release_body() {
-    local nginx rows count
+    local nginx rows count version from cves note="" std brotli images
     nginx=$(awk -v r="$COMPARE_RELEASE" '$1 == "all" && $2 == "nginx" { printf "`develop` pins nginx `%s`. `%s` has `%s`", $4, r, $3 }' <<<"$1")
+    from=$(awk '$1 == "all" && $2 == "nginx" { print $3 }' <<<"$1")
+    # A move to a new nginx major.minor line is a minor release. Anything else here is a patch.
+    version=$(next_version "$([ -n "$from" ] && [ "${from%.*}" != "${PINNED%.*}" ] && echo minor)") || return 1
+    if [ -n "$from" ]; then
+        if cves=$(nginx_security_cves "$from" "$PINNED"); then
+            count=$(grep -c . <<<"$cves" || true)
+            if [ "$count" -gt 0 ]; then note=", with $count nginx security fix$([ "$count" = 1 ] || echo es)"; fi
+        else
+            echo "::warning::Could not read security fixes for $PINNED from the nginx CHANGES" >&2
+            note=" (could not read the nginx CHANGES - add its security fix count)"
+        fi
+    fi
     # Standard image first. With an nginx version change, skip the nginx package rows it implies.
     rows=$(awk -v r="$COMPARE_RELEASE" -v skip_nginx="$([ -n "$nginx" ] && echo 1)" '
         $1 == "all" || (skip_nginx && $2 ~ /^nginx(-module-.*)?$/) { next }
@@ -265,6 +306,12 @@ release_body() {
         }
         END { printf "%s", brotli }' <<<"$1")
     count=$(grep -c . <<<"$rows" || true)
+    std=$(grep -c "| \`$COMPARE_RELEASE\` |" <<<"$rows" || true)
+    brotli=$(grep -c "| \`$COMPARE_RELEASE-brotli\` |" <<<"$rows" || true)
+    if [ "$std" -gt 0 ] && [ "$brotli" -gt 0 ]; then images="both images"
+    elif [ "$std" -gt 0 ]; then images="the standard image"
+    elif [ "$brotli" -gt 0 ]; then images="the brotli image"
+    fi
     echo "Our \`$COMPARE_RELEASE\` images are missing updates that a new release would ship today."
     echo
     if [ -n "$nginx" ]; then
@@ -282,9 +329,18 @@ release_body() {
 ### To release
 If a "Bump nginx" PR is open, merge it first, so the release includes it.
 
-1. On \`develop\`, add a new version section to \`CHANGELOG.md\` that lists these updates.
+1. On \`develop\`, add this section to \`CHANGELOG.md\`, below \`## next\`, with the release date.$([ -n "$from" ] && echo " Remove any \"Pinned nginx\" lines from \`## next\`. This section covers them.")
+   Leave the \`next\` tags line in \`## next\`. If \`## next\` lists other changes, move them into this section and use the next minor version instead.
+   Don't list OS packages. See \`CLAUDE.md\` for the CHANGELOG conventions.
+   \`\`\`md
+$(printf '%s\n\n%s\n%s\n' \
+    "## $version - YYYY-MM-DD" \
+    "* nginx \`$PINNED\` tags (\`$version\`, \`latest\`, \`$version-brotli\`, \`latest-brotli\`)${from:+, up from \`$from\`}$note." \
+    "* Rebuilt on the latest upstream base images${images:+, with OS package updates in $images}." \
+    | wrap | sed 's/^./   &/')
+   \`\`\`
 2. Merge \`develop\` to \`master\` and push.
-3. Run the **Build Release** workflow from \`master\` with the new version, e.g. the next patch.
+3. Run the **Build Release** workflow from \`master\` with the version above.
 
 The release builds on the newest upstream images, so it also picks up any later updates.
 
@@ -426,11 +482,14 @@ if [ -z "$UPDATES" ]; then
     fi
 elif [ -n "$KEEP" ]; then
     HAVE=$(gh issue view "$KEEP" --json body --jq .body) || { err "Could not read issue #$KEEP"; exit 1; }
-    if [ "$(issue_list "$HAVE")" = "$UPDATES" ]; then
-        log "Issue #$KEEP already lists these updates."
+    # Compare the whole body, not just the update list. The suggested version and the nginx
+    # security note can change while the updates stay the same, e.g. after a new release tag.
+    BODY=$(release_body "$UPDATES") || exit 1
+    if [ "$(tr -d '\r' <<<"$HAVE")" = "$BODY" ]; then
+        log "Issue #$KEEP is up to date."
     else
         log "Updating issue #$KEEP with the current updates."
-        act gh issue edit "$KEEP" --body "$(release_body "$UPDATES")"
+        act gh issue edit "$KEEP" --body "$BODY"
     fi
 elif [ $BUMP_PENDING = 1 ]; then
     log "Updates are waiting, but a bump PR is open. Not opening a release due issue until it is merged or closed."
@@ -448,7 +507,8 @@ else
     if [ -n "$SKIPPED" ] && [ -z "$(comm -23 <(echo "$UPDATES") <(echo "$SKIPPED"))" ]; then
         log "A closed issue already listed these updates. Leaving it closed until upstream ships more."
     else
-        act gh issue create --title "$RELEASE_TITLE" --body "$(release_body "$UPDATES")"
+        BODY=$(release_body "$UPDATES") || exit 1
+        act gh issue create --title "$RELEASE_TITLE" --body "$BODY"
     fi
 fi
 
@@ -458,7 +518,7 @@ for next in "$MAJOR.$((${MINOR#*.} + 1))" "$MAJOR.$((${MINOR#*.} + 2))"; do
     if [ -n "$NEW_LINE" ]; then
         log "Newer line available: $next (newest $NEW_LINE)"
         open_issue_once "nginx $next is available" \
-            "Both \`nginx\` and \`fholzer/nginx-brotli\` now publish nginx \`$NEW_LINE\`. We pin \`$PINNED\`. Moving to the \`$next\` line is a manual change: bump \`NGINX_VERSION\` in the \`Dockerfile\` and test.
+            "Both \`nginx\` and \`fholzer/nginx-brotli\` now publish nginx \`$NEW_LINE\`. We pin \`$PINNED\`. Moving to the \`$next\` line is a manual change: bump \`NGINX_VERSION\` in the \`Dockerfile\` and test. Release it as the next minor version.
 
 $FOOTER"
     fi
