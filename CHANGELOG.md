@@ -13,6 +13,7 @@ with a separate `1.x-brotli` version line — see entries below.
 
 ## next - under development
 
+* Pinned nginx `1.31.11` (from `1.31.10`), with 6 nginx security fixes.
 * nginx `1.31` tags (`next`, `next-brotli`)
 
 ## 3.5.3 - 2026-12-09
